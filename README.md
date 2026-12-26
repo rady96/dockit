@@ -21,7 +21,9 @@ Dockit manages an Android phone from your PC, over a cable or Wi-Fi. It uses adb
 
 <img src="mockup/backups.png" alt="Backup page with photos, files, contacts, messages, call history and apps to choose from" width="100%">
 
-Photos, files, chat media, contacts, SMS, call history, single apps, or any folder you picked. Your passphrase encrypts all of it on this PC. A restore checks the whole backup before it touches the phone, and never replaces a file that is already there.
+Photos, files, chat media, contacts, SMS, call history, single apps, or any folder you picked. Your passphrase encrypts all of it on this PC, unless you tick **Do not encrypt this backup**. Then it is saved as ordinary files that anyone with access to the folder can read.
+
+The **Restore** tab lists the backups in any folder and lets you pick which parts go back. An encrypted backup is checked in full before the phone is touched. A file that is already on the phone is never replaced.
 
 ## And the rest of the phone
 
@@ -77,7 +79,7 @@ The Tools page is a sample and does nothing yet.
 
 ## Open a backup without Dockit
 
-Backups are ordinary [age](https://github.com/FiloSottile/age) files, so you never depend on this app to read them:
+Encrypted backups are ordinary [age](https://github.com/FiloSottile/age) files, so you never depend on this app to read them:
 
 ```sh
 age -d photos.tar.age | tar -x

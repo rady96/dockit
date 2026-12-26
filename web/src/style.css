@@ -217,6 +217,11 @@ fieldset .with-icon { gap: 8px; }
 label:has(> input:not([type='search'])) { display: grid; gap: 4px; font-size: 12px; line-height: 16px; color: var(--soft); }
 label > input { font-size: 14px; color: var(--text); }
 .wide { grid-column: 1 / -1; }
+.folder { display: flex; align-items: end; gap: 12px; }
+.folder label { flex: 1; }
+.fields > .small { grid-column: 1 / -1; color: var(--muted); }
+.fields + .group, .fields + .nothing { margin-top: 16px; }
+.plain { margin-bottom: 16px; border-bottom: 1px solid var(--line); }
 .group-foot { display: flex; align-items: center; gap: 16px; margin-top: 16px; }
 .group-foot p { flex: 1; font-size: 12px; line-height: 16px; color: var(--soft); }
 .pairing { display: flex; align-items: center; gap: 24px; }

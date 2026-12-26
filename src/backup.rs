@@ -32,6 +32,7 @@ pub struct Saved {
     name: String,
     phone: String,
     size: f64,
+    locked: bool,
     parts: Vec<SavedPart>,
 }
 
@@ -75,10 +76,25 @@ enum What {
 }
 
 pub struct Kind {
+    /// Without the last ending when the backup is not encrypted.
     file: &'static str,
     name: &'static str,
     note: &'static str,
     what: What,
+}
+
+impl Kind {
+    fn plain_file(&self) -> &'static str {
+        self.file.trim_end_matches(".age")
+    }
+
+    /// Where this kind is in a backup, encrypted or not.
+    fn find(&self, backup: &Path) -> Option<PathBuf> {
+        [self.file, self.plain_file()]
+            .map(|f| backup.join(f))
+            .into_iter()
+            .find(|p| p.is_file())
+    }
 }
 
 /// The kinds every phone has. The rest depend on picked apps and files.
@@ -269,7 +285,7 @@ pub fn list(folder: &Path) -> Vec<Saved> {
             let path = entry.path();
             let parts: Vec<_> = KINDS
                 .iter()
-                .filter(|k| path.join(k.file).is_file())
+                .filter(|k| k.find(&path).is_some())
                 .map(|k| SavedPart {
                     file: k.file,
                     name: k.name,
@@ -282,6 +298,7 @@ pub fn list(folder: &Path) -> Vec<Saved> {
             Some(Saved {
                 phone: phone.into(),
                 size: size(&path, |_| true) as f64,
+                locked: KINDS.iter().any(|k| path.join(k.file).is_file()),
                 name,
                 id,
                 parts,
@@ -378,14 +395,14 @@ pub struct Phone {
 /// What is happening, and bytes handled since the last call.
 pub type Progress<'a> = &'a mut dyn FnMut(&str, u64);
 
-/// Returns the message to show when done.
+/// Returns the message to show when done. Without a passphrase nothing is encrypted.
 pub fn run(
     phone: &Phone,
     job: &Arc<Job>,
     folder: &Path,
     name: &str,
     choice: &Choice,
-    pass: &SecretString,
+    pass: Option<&SecretString>,
     progress: Progress,
 ) -> Result<String, String> {
     keep_awake();
@@ -400,12 +417,16 @@ pub fn run(
     let copy = || -> Result<u32, String> {
         let mut unread = 0;
         for (i, kind) in KINDS.iter().enumerate() {
+            let target = working.join(if pass.is_some() {
+                kind.file
+            } else {
+                kind.plain_file()
+            });
             let source = match &kind.what {
                 What::Shared(select) if choice.kinds.contains(&i) => tar_script("/sdcard", select),
                 What::Read(_, read) if choice.kinds.contains(&i) => {
                     progress(&format!("Reading {}", kind.name.to_lowercase()), 0);
                     let data = read(phone, job)?;
-                    let target = working.join(kind.file);
                     save(&data[..], &target, pass, &mut |_| job.check())?;
                     continue;
                 }
@@ -426,15 +447,7 @@ pub fn run(
                     "Too many files are picked one by one. Pick their folder instead.".into(),
                 );
             }
-            unread += pull(
-                phone,
-                job,
-                kind,
-                &source,
-                &working.join(kind.file),
-                pass,
-                progress,
-            )?;
+            unread += pull(phone, job, kind, &source, &target, pass, progress)?;
         }
         if fs::read_dir(&working).is_ok_and(|mut d| d.next().is_none()) {
             return Err("There was nothing to copy".into());
@@ -448,6 +461,7 @@ pub fn run(
         let _ = fs::remove_dir_all(&working);
     }
     match result? {
+        0 if pass.is_none() => Ok("Backup finished, not encrypted".into()),
         0 => Ok("Backup finished and locked".into()),
         n => Ok(format!(
             "Backup finished, but some files could not be read: {n}"
@@ -490,34 +504,41 @@ fn picked_select(paths: &[String]) -> String {
     )
 }
 
-/// Encrypts data that is already on this PC.
-fn save(data: &[u8], target: &Path, pass: &SecretString, step: Step) -> Result<(), String> {
+/// Saves data that is already on this PC.
+fn save(data: &[u8], target: &Path, pass: Option<&SecretString>, step: Step) -> Result<(), String> {
     let whole = data.chain(&b"DOCKIT 00000000\n"[..]);
-    seal_file(whole, target, pass, step).map(|_| ())
+    write_file(whole, target, pass, step).map(|_| ())
 }
 
-fn seal_file(
+fn write_file(
     from: impl Read,
     target: &Path,
-    pass: &SecretString,
+    pass: Option<&SecretString>,
     step: Step,
 ) -> Result<u32, String> {
     let write = |e: io::Error| format!("Could not write the backup: {e}");
-    let file = File::create_new(target).map_err(write)?;
-    let (file, errors) = seal(from, BufWriter::new(file), pass, step)?;
+    let mut file = BufWriter::new(File::create_new(target).map_err(write)?);
+    let errors = match pass {
+        Some(pass) => {
+            let sealed = seal(from, file, pass, step)?;
+            file = sealed.0;
+            sealed.1
+        }
+        None => copy(from, &mut file, step)?,
+    };
     let file = file.into_inner().map_err(|e| write(e.into_error()))?;
     file.sync_all().map_err(write)?;
     Ok(errors)
 }
 
-/// Copies one kind into an encrypted file. Returns how many files the phone could not read.
+/// Copies one kind into a file. Returns how many files the phone could not read.
 fn pull(
     phone: &Phone,
     job: &Job,
     kind: &Kind,
     script: &str,
     target: &Path,
-    pass: &SecretString,
+    pass: Option<&SecretString>,
     progress: Progress,
 ) -> Result<u32, String> {
     let mut child = command(&phone.adb)
@@ -529,7 +550,7 @@ fn pull(
     let out = child.stdout.take().expect("piped");
     job.hold(child)?;
     let mut copied = 0;
-    let result = seal_file(out, target, pass, &mut |n| {
+    let result = write_file(out, target, pass, &mut |n| {
         copied += n;
         progress(&format!("Copying {}", kind.name.to_lowercase()), n);
         job.check()
@@ -547,7 +568,7 @@ type Step<'a> = &'a mut dyn FnMut(u64) -> Result<(), String>;
 
 /// Encrypts everything up to the trailer. Returns the writer and the number of unreadable files.
 fn seal<W: Write>(
-    mut from: impl Read,
+    from: impl Read,
     to: W,
     pass: &SecretString,
     step: Step,
@@ -559,6 +580,13 @@ fn seal<W: Write>(
         age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
             .map_err(|e| e.to_string())?;
     let mut to = encryptor.wrap_output(to).map_err(write)?;
+    let errors = copy(from, &mut to, step)?;
+    Ok((to.finish().map_err(write)?, errors))
+}
+
+/// Copies everything up to the trailer. Returns the number of unreadable files.
+fn copy(mut from: impl Read, to: &mut impl Write, step: Step) -> Result<u32, String> {
+    let write = |e: io::Error| format!("Could not write the backup: {e}");
     let mut buffer = vec![0; 256 * 1024];
     let mut held: Vec<u8> = vec![];
     loop {
@@ -579,14 +607,11 @@ fn seal<W: Write>(
         .and_then(|t| t.strip_prefix("DOCKIT ")?.trim_end().parse().ok())
         .ok_or("Lost contact with the phone before the copy was complete")?;
     // tar adds one closing line, and the script one more.
-    Ok((
-        to.finish().map_err(write)?,
-        if lines == 0 {
-            0
-        } else {
-            lines.saturating_sub(2).max(1)
-        },
-    ))
+    Ok(if lines == 0 {
+        0
+    } else {
+        lines.saturating_sub(2).max(1)
+    })
 }
 
 fn unseal<R: Read>(from: R, pass: &SecretString) -> Result<impl Read + use<R>, String> {
@@ -619,7 +644,7 @@ pub fn size(backup: &Path, wanted: impl Fn(&str) -> bool) -> u64 {
     KINDS
         .iter()
         .filter(|k| wanted(k.file))
-        .filter_map(|k| Some(fs::metadata(backup.join(k.file)).ok()?.len()))
+        .filter_map(|k| Some(fs::metadata(k.find(backup)?).ok()?.len()))
         .sum()
 }
 
@@ -633,14 +658,21 @@ pub fn restore(
     progress: Progress,
 ) -> Result<String, String> {
     keep_awake();
-    let open = |kind: &Kind| -> Result<_, String> {
-        let file = File::open(backup.join(kind.file))
-            .map_err(|e| format!("Cannot open the backup: {e}"))?;
-        unseal(BufReader::new(file), pass)
+    let open = |kind: &Kind| -> Result<Box<dyn Read>, String> {
+        let path = kind
+            .find(backup)
+            .ok_or("This backup is no longer in the folder")?;
+        let file = File::open(&path).map_err(|e| format!("Cannot open the backup: {e}"))?;
+        let file = BufReader::new(file);
+        Ok(if path.ends_with(kind.file) {
+            Box::new(unseal(file, pass)?)
+        } else {
+            Box::new(file)
+        })
     };
     let kinds: Vec<&Kind> = KINDS
         .iter()
-        .filter(|k| wanted.iter().any(|w| w == k.file) && backup.join(k.file).is_file())
+        .filter(|k| wanted.iter().any(|w| w == k.file) && k.find(backup).is_some())
         .collect();
     if kinds.is_empty() {
         return Err("This backup is no longer in the folder".into());
@@ -663,7 +695,7 @@ pub fn restore(
     for kind in &kinds {
         let script = match kind.what {
             What::Read(..) => {
-                let name = kind.file.trim_end_matches(".age");
+                let name = kind.plain_file();
                 placed.push(name);
                 place_script(backup, name)
             }
@@ -842,6 +874,37 @@ mod tests {
         let n = fill(&mut unseal(data, &pass(with))?, &mut buffer)?;
         buffer.truncate(n);
         Ok(buffer)
+    }
+
+    #[test]
+    fn a_backup_without_a_passphrase_is_an_ordinary_file() {
+        let folder = std::env::temp_dir().join(format!("dockit-test-{}", std::process::id()));
+        let backup = folder.join("2026-12-22 14-20-05 Pixel 8");
+        fs::create_dir_all(&backup).unwrap();
+        save(
+            b"plain",
+            &backup.join("contacts.vcf"),
+            None,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        let found = list(&folder);
+        let text = fs::read(backup.join("contacts.vcf")).unwrap();
+        fs::remove_file(backup.join("contacts.vcf")).unwrap();
+        save(
+            b"plain",
+            &backup.join("contacts.vcf.age"),
+            Some(&pass("x")),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        let locked = list(&folder)[0].locked;
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(
+            (text, found[0].locked, found[0].size),
+            (b"plain".to_vec(), false, 5.0)
+        );
+        assert!(locked);
     }
 
     #[test]

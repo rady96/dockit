@@ -36,7 +36,9 @@ pub enum Cmd {
         Vec<usize>,
         Vec<String>,
         Vec<String>,
-        #[serde(deserialize_with = "secret")] SecretString,
+        /// None saves the backup without encryption.
+        #[serde(deserialize_with = "maybe_secret")]
+        Option<SecretString>,
     ),
     /// Name of a listed backup, and the parts of it to restore.
     RestoreBackup(
@@ -57,6 +59,10 @@ pub enum Cmd {
 
 fn secret<'de, D: Deserializer<'de>>(from: D) -> Result<SecretString, D::Error> {
     String::deserialize(from).map(Into::into)
+}
+
+fn maybe_secret<'de, D: Deserializer<'de>>(from: D) -> Result<Option<SecretString>, D::Error> {
+    Ok(Option::<String>::deserialize(from)?.map(Into::into))
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -405,7 +411,7 @@ impl Worker {
             .set(json!({ "backup_folder": self.folder, "saved": backup::list(&self.folder) }));
     }
 
-    fn back_up(&mut self, mut choice: backup::Choice, pass: SecretString) {
+    fn back_up(&mut self, mut choice: backup::Choice, pass: Option<SecretString>) {
         if !self.folder.is_absolute() {
             return self.toast("Type the whole folder path, like D:\\Backups".into());
         }
@@ -439,7 +445,7 @@ impl Worker {
             + apps.map(backup::App::bytes).sum::<f64>()
             + self.bytes_of(&phone.serial, &choice.paths);
         self.start_job(phone, total, move |phone, job, progress| {
-            backup::run(phone, job, &folder, &name, &choice, &pass, progress)
+            backup::run(phone, job, &folder, &name, &choice, pass.as_ref(), progress)
         });
     }
 
