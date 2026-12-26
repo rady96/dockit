@@ -86,7 +86,7 @@ onMounted(start)
       <AlertDialogPortal>
         <AlertDialogOverlay class="overlay" />
         <AlertDialogContent class="dialog">
-          <AlertDialogTitle>One more step on the phone</AlertDialogTitle>
+          <AlertDialogTitle>{{ phone.job_note.includes('Download/Dockit') ? 'One more step on the phone' : 'Restore finished' }}</AlertDialogTitle>
           <AlertDialogDescription class="lines">{{ phone.job_note }}</AlertDialogDescription>
           <div class="dialog-actions"><AlertDialogAction class="button primary">Close</AlertDialogAction></div>
         </AlertDialogContent>

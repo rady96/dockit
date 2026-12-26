@@ -73,7 +73,7 @@ The **Restore** tab lists the backups in any folder and lets you pick which part
 | Logins, app settings, WhatsApp chats | No, Android blocks this without root | |
 
 > [!IMPORTANT]
-> Dockit is young. Restoring has only been tested on a simulated phone so far, so keep another copy of anything you cannot lose. A lost passphrase cannot be recovered.
+> Dockit is young. Restoring files has worked on one real phone, but reinstalling apps has only been tested on a simulated one, so keep another copy of anything you cannot lose. A lost passphrase cannot be recovered.
 
 The Tools page is a sample and does nothing yet.
 

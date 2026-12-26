@@ -690,7 +690,7 @@ pub fn restore(
         }
     }
 
-    let (mut kept, mut failed) = (0, 0);
+    let (mut kept, mut failed) = (0, vec![]);
     let mut placed = vec![];
     for kind in &kinds {
         let script = match kind.what {
@@ -706,14 +706,17 @@ pub fn restore(
             progress(&format!("Restoring {}", kind.name.to_lowercase()), n)
         })?;
         kept += report.0;
-        failed += report.1;
+        failed.extend(report.1);
     }
     let mut message = String::from("Restore finished");
     if kept > 0 {
         message += &format!(", already on the phone: {kept}");
     }
-    if failed > 0 {
-        message += &format!(", could not be written: {failed}");
+    if let Some(first) = failed.first() {
+        message += &format!(
+            ", could not be written: {}.\n\nThe first one: {first}",
+            failed.len()
+        );
     }
     if !placed.is_empty() {
         message += &format!(
@@ -735,7 +738,8 @@ fn place_script(backup: &Path, name: &str) -> String {
 }
 
 /// Installs every app that is not there yet. An app is one folder of apk files.
-const INSTALL: &str = r#"t=/data/local/tmp/dockit-apps; rm -rf $t; mkdir -p $t && cd $t && {
+/// The traps remove the copies when the connection drops halfway.
+const INSTALL: &str = r#"t=/data/local/tmp/dockit-apps; trap 'cd /; rm -rf $t' EXIT; trap 'exit 1' HUP INT PIPE TERM; rm -rf $t; mkdir -p $t && cd $t && {
 base64 -d | tar -xf -
 find . -name '*.apk' | sed 's|/[^/]*$||' | sort -u | while IFS= read -r d; do
   p=${d##*/}; p=${p%%-*}
@@ -746,7 +750,30 @@ find . -name '*.apk' | sed 's|/[^/]*$||' | sort -u | while IFS= read -r d; do
 done
 cd /; rm -rf $t; echo; echo DOCKIT-DONE; }"#;
 
-/// Runs a script that unpacks one archive on the phone. Returns files that were already there, and files that failed.
+/// Files that were already there, and a line about each file that failed.
+fn sort_errors(lines: impl Iterator<Item = String>) -> (u32, Vec<String>) {
+    let (mut kept, mut failed) = (0, vec![]);
+    for line in lines {
+        let Some(line) = line
+            .strip_prefix("tar: ")
+            .or_else(|| line.strip_prefix("dockit: "))
+        else {
+            continue;
+        };
+        if line.contains("File exists") {
+            kept += 1;
+        } else if !(line.starts_with("had errors")
+            || line.starts_with("Exiting with failure")
+            // Android keeps the dates of folders that belong to an app. The files in them are written.
+            || line.starts_with("settime "))
+        {
+            failed.push(line.trim_start_matches("./").into());
+        }
+    }
+    (kept, failed)
+}
+
+/// Runs a script that unpacks one archive on the phone. Returns what `sort_errors` found.
 fn push(
     phone: &Phone,
     job: &Job,
@@ -754,7 +781,7 @@ fn push(
     mut data: impl Read,
     buffer: &mut [u8],
     step: &mut dyn FnMut(u64),
-) -> Result<(u32, u32), String> {
+) -> Result<(u32, Vec<String>), String> {
     // base64, because `adb shell` changes binary data on Windows. -k never overwrites a file.
     let mut child = command(&phone.adb)
         .args(["-s", &phone.serial, "shell", "-T", script])
@@ -778,19 +805,7 @@ fn push(
         }
         (last, done)
     });
-    let errors = std::thread::spawn(move || {
-        lines(err)
-            .filter(|l| l.contains("tar:") || l.starts_with("dockit:"))
-            .fold((0, 0), |(kept, failed), l| {
-                if l.contains("File exists") {
-                    (kept + 1, failed)
-                } else if l.contains("had errors") || l.contains("Exiting with failure") {
-                    (kept, failed)
-                } else {
-                    (kept, failed + 1)
-                }
-            })
-    });
+    let errors = std::thread::spawn(move || sort_errors(lines(err)));
     job.hold(child)?;
 
     let mut text = String::new();
@@ -874,6 +889,25 @@ mod tests {
         let n = fill(&mut unseal(data, &pass(with))?, &mut buffer)?;
         buffer.truncate(n);
         Ok(buffer)
+    }
+
+    #[test]
+    fn refused_folder_dates_are_not_failed_files() {
+        let out = "tar: settime 1796522306 ./Android/data/com.a/: Operation not permitted
+tar: ./Android/data/com.a/files/x: File exists
+tar: can't open './Android/data/com.a/y': Permission denied
+dockit: com.b: not installed
+tar: had errors";
+        assert_eq!(
+            sort_errors(out.lines().map(String::from)),
+            (
+                1,
+                vec![
+                    "can't open './Android/data/com.a/y': Permission denied".into(),
+                    "com.b: not installed".into()
+                ]
+            )
+        );
     }
 
     #[test]
