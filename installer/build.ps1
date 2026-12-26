@@ -17,7 +17,9 @@ npm --prefix web run build
 if ($LASTEXITCODE) { throw 'The window could not be built' }
 
 # Puts the C runtime inside the program, because a fresh Windows does not have it.
-$env:RUSTFLAGS = '-C target-feature=+crt-static'
+# The second flag keeps your user name out of the paths that Rust writes into the program.
+# The project folder itself still shows, so build a public release through a drive letter (subst).
+$env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$env:USERPROFILE=~") -join [char]0x1f
 cargo build --release --locked --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE) { throw 'The build failed' }
 $null = New-Item -ItemType Directory -Force dist
