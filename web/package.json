@@ -1,0 +1,18 @@
+{
+  "name": "dockit-window",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.96.0",
+    "@tauri-apps/api": "^2.13.0",
+    "reka-ui": "^2.13.0",
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "vite": "^8.4.6"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Dockit",
+  "identifier": "app.dockit.desktop",
+  "build": { "frontendDist": "web/dist" },
+  "bundle": { "icon": ["installer/dockit.ico"] },
+  "app": {
+    "windows": [
+      { "title": "Dockit", "width": 1200, "height": 800, "minWidth": 1000, "minHeight": 700, "center": true }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
+      "capabilities": [
+        { "identifier": "main", "windows": ["main"], "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"] }
+      ]
+    }
+  }
+}
